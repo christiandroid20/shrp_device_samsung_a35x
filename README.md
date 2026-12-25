@@ -96,3 +96,17 @@ Tras el fix del kernel, `/data` fallaba al montar (`Could not mount /data and un
 - Si el mount de `/data` (y de las particiones lógicas `system`/`vendor`/`product`/etc.) funciona ahora que los 291 módulos cargan con el kernel correcto — pedir `ls -la /dev/block/by-name/` y `dmesg | grep -iE "ufs|mmc|block"` desde `adb shell` en recovery para confirmar qué nodos de bloque existen realmente.
 - Si el TA de Keymint (`extract_ta.sh` / `init.recovery.teegris.rc`) logra desenvolver la llave hardware-wrapped para el esquema ODE de Samsung — esto es standard AOSP FBE en el fstab, pero Samsung puede requerir lógica adicional en vold que TWRP/SHRP no trae de fábrica.
 - `BOARD_GROUP_BASIC_PARTITION_LIST` en BoardConfig.mk no incluye `system_dlkm` aunque sí aparece como partición lógica en el fstab — revisar si hace falta agregarla.
+
+
+## Build this A35x recovery tree
+
+This repository is the device tree for the Samsung Galaxy A35x (`a35x`), not the A54x tree mentioned in the inherited upstream notes above. Place this checkout at `device/samsung/a35x` in a compatible TWRP/SHRP 12.1 source tree, then run:
+
+```bash
+export ALLOW_MISSING_DEPENDENCIES=true
+. build/envsetup.sh
+lunch omni_a35x-eng
+mka recoveryimage
+```
+
+The expected product is `omni_a35x-eng`. Build output must be checked for the recovery image size against `BOARD_RECOVERYIMAGE_PARTITION_SIZE` (100663296 bytes). A successful compile does not establish that the image boots on hardware; verify the image and retain the stock recovery/boot path before device testing.
