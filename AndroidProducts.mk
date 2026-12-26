@@ -8,5 +8,6 @@
 PRODUCT_MAKEFILES := \
     $(LOCAL_DIR)/omni_a35x.mk
 
+# Android 16 lunch format: <product>-<release>-<variant>.
 COMMON_LUNCH_CHOICES := \
-    omni_a35x-eng
+    omni_a35x-bp2a-eng
