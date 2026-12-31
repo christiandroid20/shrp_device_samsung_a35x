@@ -94,7 +94,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="a35x-a15-stock-recovery-15"
+          TAG="a35x-a15-fpk-stock-24"
           BASE="https://github.com/christiandroid20/kernel-FPK-Galaxy-a356e-a35x-/releases/download/$TAG"
           KREL="$RUNNER_TEMP/kernel-release"
           mkdir -p "$KREL" "$RUNNER_TEMP/crypto-stage/kernel/dtbo"
@@ -156,13 +156,13 @@ jobs:
             mkdir -p docs
             cp "$STAGE/CRYPTO_IMPORT_MANIFEST.txt" docs/CRYPTO_IMPORT_MANIFEST.txt
             cp "$STAGE/SHA256SUMS" docs/CRYPTO_IMPORT_SHA256SUMS.txt
-            cp "$STAGE/kernel/BUILD-MANIFEST.txt" docs/A15_KERNEL_PREBUILT_MANIFEST.txt
+            cp "$STAGE/kernel/BUILD-MANIFEST.txt" docs/A15_FPK_STOCK24_KERNEL_PREBUILT_MANIFEST.txt
             {
               echo
               echo "## Crypto and kernel intake"
               echo
               echo "Staged by GitHub Actions run $RUN_NUMBER."
-              echo "A15 Stock Image is placed at prebuilt/Image. The raw DTB and individual overlays are retained under prebuilt/a15-stock/ for review."
+              echo "A15 FPK Stock #24 Image is placed at prebuilt/Image. The raw DTB and individual overlays are retained under prebuilt/a15-stock/ for review."
               echo "The existing prebuilt/dtb.img and prebuilt/dtbo.img are intentionally not replaced: DT table packaging and board/revision matching must be verified first."
               echo "Crypto components are candidates only; no decryption claim is made."
               echo "Review init service duplication, ELF dependencies, SELinux labels, VINTF declarations and kernel ABI before building or boot testing."
@@ -187,7 +187,7 @@ jobs:
           {
             echo "### A35x U4 crypto and kernel intake"
             echo "- Firmware source: Van-Firmware-Dumps/samsung/a35x"
-            echo "- Kernel release: a35x-a15-stock-recovery-15"
+            echo "- Kernel release: a35x-a15-fpk-stock-24"
             echo "- Artifact: a35x-u4-crypto-kernel-audit-${{ github.run_number }}"
             echo "- Injection requested: ${{ inputs.inject }}"
             echo "- Destination branches (when injection succeeds): aera16-u4-crypto-${{ github.run_number }} and shrp-u4-crypto-${{ github.run_number }}"
