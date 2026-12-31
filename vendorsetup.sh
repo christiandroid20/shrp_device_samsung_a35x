@@ -5,7 +5,7 @@
 # IMPORTANT: in a fresh build shell, export AERA_BUILD_DEVICE=a35x BEFORE
 # sourcing build/envsetup.sh. This file must not set that selector itself.
 
-if [ "$AERA_BUILD_DEVICE" = "a35x" ]; then
+if [ "${AERA_BUILD_DEVICE:-}" = "a35x" ]; then
     export LC_ALL="C"
     export AERA_PRODUCT_PREFIX=AERA
     export AERA_BUILD_STATUS=Unofficial
