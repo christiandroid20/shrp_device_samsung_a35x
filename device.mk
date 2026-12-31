@@ -31,4 +31,4 @@ TARGET_SCREEN_WIDTH := 1080
 TARGET_SCREEN_HEIGHT := 2340
 
 # AERA device-specific configuration
-$(call inherit-product, $(LOCAL_PATH)/aera_a35x.mk)
+$(call inherit-product, $(DEVICE_PATH)/aera_a35x.mk)
