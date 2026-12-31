@@ -52,6 +52,8 @@ jobs:
               if not p.is_file():
                   continue
               rel = p.relative_to(src)
+              if rel.parts[:2] == ("system", "vendor"):
+                  rel = Path(*rel.parts[1:])
               s = rel.as_posix()
               parts = rel.parts
               name = p.name
@@ -70,6 +72,8 @@ jobs:
                   take = True
               if take:
                   dest = stage / rel
+                  if dest.exists():
+                      continue
                   dest.parent.mkdir(parents=True, exist_ok=True)
                   shutil.copy2(p, dest)
                   allowed.append((s, p.stat().st_size))
