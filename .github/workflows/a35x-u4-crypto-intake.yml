@@ -85,15 +85,41 @@ jobs:
                   f.write(f"{size:12d}  {name}\n")
           print(f"Selected {len(allowed)} files")
           PY
-          cd "$STAGE"
+
+      - name: Fetch and verify the A15 Stock kernel release
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="a35x-a15-stock-recovery-15"
+          BASE="https://github.com/christiandroid20/kernel-FPK-Galaxy-a356e-a35x-/releases/download/$TAG"
+          KREL="$RUNNER_TEMP/kernel-release"
+          mkdir -p "$KREL" "$RUNNER_TEMP/crypto-stage/kernel/dtbo"
+          for asset in Image s5e8835.dtb .config Module.symvers System.map BUILD-MANIFEST.txt SHA256SUMS; do
+            curl --fail --location --retry 3 "$BASE/$asset" -o "$KREL/$asset"
+          done
+          mkdir -p "$KREL/dtbo"
+          for asset in a35x_mea_jv_w00_r00.dtbo a35x_mea_jv_w00_r03.dtbo a35x_mea_jv_w00_r05.dtbo; do
+            curl --fail --location --retry 3 "$BASE/dtbo/$asset" -o "$KREL/dtbo/$asset"
+          done
+          cd "$KREL"
+          sha256sum -c SHA256SUMS
+          cp Image s5e8835.dtb .config Module.symvers System.map BUILD-MANIFEST.txt "$RUNNER_TEMP/crypto-stage/kernel/"
+          cp dtbo/*.dtbo "$RUNNER_TEMP/crypto-stage/kernel/dtbo/"
+          echo "Verified A15 kernel release $TAG" >> "$RUNNER_TEMP/crypto-stage/CRYPTO_IMPORT_MANIFEST.txt"
+
+      - name: Generate intake hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/crypto-stage"
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
           cat CRYPTO_IMPORT_MANIFEST.txt
           cat SHA256SUMS
 
-      - name: Upload crypto audit bundle
+      - name: Upload crypto and kernel audit bundle
         uses: actions/upload-artifact@v4
         with:
-          name: a35x-u4-crypto-audit-${{ github.run_number }}
+          name: a35x-u4-crypto-kernel-audit-${{ github.run_number }}
           path: ${{ runner.temp }}/crypto-stage/
           if-no-files-found: error
           retention-days: 30
@@ -119,26 +145,33 @@ jobs:
             git checkout -B "$branch" "origin/$base_ref"
             mkdir -p recovery/root
             rsync -a --exclude='CRYPTO_IMPORT_MANIFEST.txt' --exclude='SHA256SUMS' "$STAGE/vendor/" recovery/root/vendor/
+            install -D "$STAGE/kernel/Image" prebuilt/Image
+            mkdir -p prebuilt/a15-stock/dtbo
+            install -D "$STAGE/kernel/s5e8835.dtb" prebuilt/a15-stock/s5e8835.dtb
+            cp "$STAGE/kernel/dtbo/"*.dtbo prebuilt/a15-stock/dtbo/
             mkdir -p docs
             cp "$STAGE/CRYPTO_IMPORT_MANIFEST.txt" docs/CRYPTO_IMPORT_MANIFEST.txt
             cp "$STAGE/SHA256SUMS" docs/CRYPTO_IMPORT_SHA256SUMS.txt
+            cp "$STAGE/kernel/BUILD-MANIFEST.txt" docs/A15_KERNEL_PREBUILT_MANIFEST.txt
             {
               echo
-              echo "## Crypto intake"
+              echo "## Crypto and kernel intake"
               echo
-              echo "Staged from the A35x U4 firmware vendor dump by GitHub Actions run $RUN_NUMBER."
-              echo "These are candidate components only; no decryption claim is made."
+              echo "Staged by GitHub Actions run $RUN_NUMBER."
+              echo "A15 Stock Image is placed at prebuilt/Image. The raw DTB and individual overlays are retained under prebuilt/a15-stock/ for review."
+              echo "The existing prebuilt/dtb.img and prebuilt/dtbo.img are intentionally not replaced: DT table packaging and board/revision matching must be verified first."
+              echo "Crypto components are candidates only; no decryption claim is made."
               echo "Review init service duplication, ELF dependencies, SELinux labels, VINTF declarations and kernel ABI before building or boot testing."
               echo "No userdata, metadata key blobs, EFS or private key containers were imported."
             } >> docs/CRYPTO_IMPORT_MANIFEST.txt
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add recovery/root/vendor docs/CRYPTO_IMPORT_MANIFEST.txt docs/CRYPTO_IMPORT_SHA256SUMS.txt
+            git add recovery/root/vendor prebuilt/Image prebuilt/a15-stock docs/CRYPTO_IMPORT_MANIFEST.txt docs/CRYPTO_IMPORT_SHA256SUMS.txt docs/A15_KERNEL_PREBUILT_MANIFEST.txt
             if git diff --cached --quiet; then
               echo "No file changes for $branch"
               return 0
             fi
-            git commit -m "A35x U4: stage audited vendor crypto candidates"
+            git commit -m "A35x U4: stage crypto and verified A15 kernel"
             git push origin "HEAD:refs/heads/$branch"
           }
           inject_branch "aera16-a35x-bringup" "aera16-u4-crypto-$RUN_NUMBER"
@@ -148,10 +181,12 @@ jobs:
         if: always()
         run: |
           {
-            echo "### A35x U4 crypto intake"
-            echo "- Source: Van-Firmware-Dumps/samsung/a35x"
-            echo "- Artifact: a35x-u4-crypto-audit-${{ github.run_number }}"
+            echo "### A35x U4 crypto and kernel intake"
+            echo "- Firmware source: Van-Firmware-Dumps/samsung/a35x"
+            echo "- Kernel release: a35x-a15-stock-recovery-15"
+            echo "- Artifact: a35x-u4-crypto-kernel-audit-${{ github.run_number }}"
             echo "- Injection requested: ${{ inputs.inject }}"
             echo "- Destination branches (when injection succeeds): aera16-u4-crypto-${{ github.run_number }} and shrp-u4-crypto-${{ github.run_number }}"
-            echo "- This workflow stages firmware components only. It does not claim FBE decryption works and does not flash a device."
+            echo "- Existing dtb.img and dtbo.img are preserved pending format/board-ID validation."
+            echo "- This workflow does not claim FBE decryption works and does not flash a device."
           } >> "$GITHUB_STEP_SUMMARY"
