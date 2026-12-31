@@ -1,0 +1,196 @@
+name: A35x U4 - audit and stage crypto for recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      inject:
+        description: "Create isolated crypto-staging branches for AERA and SHRP"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: a35x-u4-crypto-intake
+  cancel-in-progress: false
+
+jobs:
+  extract-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Fetch A35x firmware dump
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://gitgud.io/Van-Firmware-Dumps/samsung/a35x.git "$RUNNER_TEMP/a35x-firmware"
+
+      - name: Select recovery-relevant vendor crypto components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/a35x-firmware"
+          STAGE="$RUNNER_TEMP/crypto-stage"
+          mkdir -p "$STAGE"
+          python3 - "$SRC" "$STAGE" <<'PY'
+          import re, shutil, sys
+          from pathlib import Path
+          src, stage = map(Path, sys.argv[1:3])
+          allowed = []
+          forbidden_ext = {".key", ".pem", ".p12", ".pfx", ".pk8", ".jks", ".keystore"}
+          forbidden_words = re.compile(r"(userdata|metadata_encryption|private[_-]?key|keyblob|key[_-]?blob|efs)", re.I)
+          init_names = re.compile(r"(teegris|keymint|keymaster|gatekeeper|fkeymaster|skpm|drk|vaultkeeper)", re.I)
+          lib_names = re.compile(r"(teegris|keymint|keymaster|gatekeeper|fkeymaster|skpm|drk|trustonic|tz)", re.I)
+          bin_names = re.compile(r"(keymint|keymaster|gatekeeper|teegris|fkeymaster|skpm|drk)", re.I)
+          for p in src.rglob("*"):
+              if not p.is_file():
+                  continue
+              rel = p.relative_to(src)
+              if rel.parts[:2] == ("system", "vendor"):
+                  rel = Path(*rel.parts[1:])
+              s = rel.as_posix()
+              parts = rel.parts
+              name = p.name
+              if p.suffix.lower() in forbidden_ext or forbidden_words.search(s):
+                  continue
+              take = False
+              if len(parts) >= 3 and parts[0] == "vendor" and parts[1] == "tee":
+                  take = True
+              elif len(parts) >= 3 and parts[:2] == ("vendor", "etc") and parts[2] == "init" and init_names.search(name) and p.suffix == ".rc":
+                  take = True
+              elif len(parts) >= 3 and parts[0] == "vendor" and parts[1] in ("lib", "lib64") and lib_names.search(name):
+                  take = True
+              elif len(parts) >= 4 and parts[:3] == ("vendor", "bin", "hw") and bin_names.search(name):
+                  take = True
+              elif len(parts) >= 3 and parts[:3] == ("vendor", "etc", "vintf") and name.endswith(".xml"):
+                  take = True
+              if take:
+                  dest = stage / rel
+                  if dest.exists():
+                      continue
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(p, dest)
+                  allowed.append((s, p.stat().st_size))
+          if not allowed:
+              raise SystemExit("No approved vendor crypto/TEE components found; refusing to inject.")
+          allowed.sort()
+          with (stage / "CRYPTO_IMPORT_MANIFEST.txt").open("w") as f:
+              f.write("A35x U4 vendor crypto intake\n")
+              f.write("Source: Van-Firmware-Dumps/samsung/a35x\n")
+              f.write("Scope: TEE payloads, selected security init rc, matching security libraries/binaries, VINTF XML\n")
+              f.write("Excluded: user data, metadata/key blobs, EFS, private keys and certificate containers\n\n")
+              for name, size in allowed:
+                  f.write(f"{size:12d}  {name}\n")
+          print(f"Selected {len(allowed)} files")
+          PY
+
+      - name: Fetch and verify the A15 Stock kernel release
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="a35x-a15-fpk-stock-24"
+          BASE="https://github.com/christiandroid20/kernel-FPK-Galaxy-a356e-a35x-/releases/download/$TAG"
+          KREL="$RUNNER_TEMP/kernel-release"
+          mkdir -p "$KREL" "$RUNNER_TEMP/crypto-stage/kernel/dtbo"
+          for asset in Image s5e8835.dtb .config Module.symvers System.map BUILD-MANIFEST.txt SHA256SUMS; do
+            curl --fail --location --retry 3 "$BASE/$asset" -o "$KREL/$asset"
+          done
+          mkdir -p "$KREL/dtbo"
+          for asset in a35x_mea_jv_w00_r00.dtbo a35x_mea_jv_w00_r03.dtbo a35x_mea_jv_w00_r05.dtbo; do
+            curl --fail --location --retry 3 "$BASE/dtbo-$asset" -o "$KREL/dtbo-$asset"
+          done
+          cd "$KREL"
+          sha256sum -c SHA256SUMS
+          cp Image s5e8835.dtb .config Module.symvers System.map BUILD-MANIFEST.txt "$RUNNER_TEMP/crypto-stage/kernel/"
+          cp dtbo-*.dtbo "$RUNNER_TEMP/crypto-stage/kernel/dtbo/"
+          echo "Verified A15 kernel release $TAG" >> "$RUNNER_TEMP/crypto-stage/CRYPTO_IMPORT_MANIFEST.txt"
+
+      - name: Generate intake hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/crypto-stage"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          cat CRYPTO_IMPORT_MANIFEST.txt
+          cat SHA256SUMS
+
+      - name: Upload crypto and kernel audit bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: a35x-u4-crypto-kernel-audit-${{ github.run_number }}
+          path: ${{ runner.temp }}/crypto-stage/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Inject staged components into isolated AERA and SHRP branches
+        if: ${{ inputs.inject }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_NUMBER: ${{ github.run_number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/crypto-stage"
+          REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          inject_branch() {
+            local base_ref="$1"
+            local branch="$2"
+            local work="$RUNNER_TEMP/$branch"
+            rm -rf "$work"
+            git clone --no-checkout "$REPO_URL" "$work"
+            cd "$work"
+            git fetch origin "$base_ref"
+            git checkout -B "$branch" "origin/$base_ref"
+            mkdir -p recovery/root
+            rsync -a --exclude='CRYPTO_IMPORT_MANIFEST.txt' --exclude='SHA256SUMS' "$STAGE/vendor/" recovery/root/vendor/
+            install -D "$STAGE/kernel/Image" prebuilt/Image
+            mkdir -p prebuilt/a15-stock/dtbo
+            install -D "$STAGE/kernel/s5e8835.dtb" prebuilt/a15-stock/s5e8835.dtb
+            cp "$STAGE/kernel/dtbo/"*.dtbo prebuilt/a15-stock/dtbo/
+            mkdir -p docs
+            cp "$STAGE/CRYPTO_IMPORT_MANIFEST.txt" docs/CRYPTO_IMPORT_MANIFEST.txt
+            cp "$STAGE/SHA256SUMS" docs/CRYPTO_IMPORT_SHA256SUMS.txt
+            cp "$STAGE/kernel/BUILD-MANIFEST.txt" docs/A15_FPK_STOCK24_KERNEL_PREBUILT_MANIFEST.txt
+            {
+              echo
+              echo "## Crypto and kernel intake"
+              echo
+              echo "Staged by GitHub Actions run $RUN_NUMBER."
+              echo "A15 FPK Stock #24 Image is placed at prebuilt/Image. The raw DTB and individual overlays are retained under prebuilt/a15-stock/ for review."
+              echo "The existing prebuilt/dtb.img and prebuilt/dtbo.img are intentionally not replaced: DT table packaging and board/revision matching must be verified first."
+              echo "Crypto components are candidates only; no decryption claim is made."
+              echo "Review init service duplication, ELF dependencies, SELinux labels, VINTF declarations and kernel ABI before building or boot testing."
+              echo "No userdata, metadata key blobs, EFS or private key containers were imported."
+            } >> docs/CRYPTO_IMPORT_MANIFEST.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add recovery/root/vendor prebuilt/Image prebuilt/a15-stock docs/CRYPTO_IMPORT_MANIFEST.txt docs/CRYPTO_IMPORT_SHA256SUMS.txt docs/A15_KERNEL_PREBUILT_MANIFEST.txt
+            if git diff --cached --quiet; then
+              echo "No file changes for $branch"
+              return 0
+            fi
+            git commit -m "A35x U4: stage crypto and verified A15 kernel"
+            git push origin "HEAD:refs/heads/$branch"
+          }
+          inject_branch "aera16-a35x-bringup" "aera16-u4-crypto-$RUN_NUMBER"
+          inject_branch "work/fpk-u4-a15-fbe-audit" "shrp-u4-crypto-$RUN_NUMBER"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### A35x U4 crypto and kernel intake"
+            echo "- Firmware source: Van-Firmware-Dumps/samsung/a35x"
+            echo "- Kernel release: a35x-a15-fpk-stock-24"
+            echo "- Artifact: a35x-u4-crypto-kernel-audit-${{ github.run_number }}"
+            echo "- Injection requested: ${{ inputs.inject }}"
+            echo "- Destination branches (when injection succeeds): aera16-u4-crypto-${{ github.run_number }} and shrp-u4-crypto-${{ github.run_number }}"
+            echo "- Existing dtb.img and dtbo.img are preserved pending format/board-ID validation."
+            echo "- This workflow does not claim FBE decryption works and does not flash a device."
+          } >> "$GITHUB_STEP_SUMMARY"
