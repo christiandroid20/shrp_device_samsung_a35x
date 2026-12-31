@@ -4,7 +4,7 @@
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#	  http://www.apache.org/licenses/LICENSE-2.0
+#      http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
@@ -13,59 +13,100 @@
 # limitations under the License.
 #
 
-while ! test -e "/dev/block/mapper/vendor";
-do
-  sleep 1;
-done;
+LOGFILE="/tmp/recovery.log"
+VENDOR_BLOCK="/dev/block/mapper/vendor"
+VENDOR_MOUNT="/tmp/vendor"
+TEE_OUT="/vendor/tee"
+TEE_DRIVER_OUT="$TEE_OUT/driver"
 
-mkdir -p "/tmp/vendor";
-if mount -o ro "/dev/block/mapper/vendor" "/tmp/vendor"; then
-  mkdir -m 755 "/vendor/tee";
-  mkdir -m 755 "/vendor/tee/driver";
+log_msg() {
+  echo "I:extract_ta: $1" >> "$LOGFILE"
+}
 
-  model=$(getprop "ro.boot.em.model")
-  
-  case "$model" in
-    "SM-A546E")
-      if [ -d "/tmp/vendor/tee_sea" ]; then
-        tee_dir="/tmp/vendor/tee_sea"
-      else
-        tee_dir="/tmp/vendor/tee"
-      fi
-      ;;
-    "SM-A546B")
-      if [ -d "/tmp/vendor/tee_eur" ]; then
-        tee_dir="/tmp/vendor/tee_eur"
-      else
-        tee_dir="/tmp/vendor/tee"
-      fi
-      ;;
-    *)
-      tee_dir="/tmp/vendor/tee"
-      ;;
-  esac
+fail() {
+  log_msg "ERROR: $1"
+  umount "$VENDOR_MOUNT" 2>/dev/null
+  rm -rf "$VENDOR_MOUNT"
+  setprop crypto.ready 0
+  exit 1
+}
 
-  # Crypto Manager Driver
-  cp -p "$tee_dir/driver/00000000-0000-0000-0000-53626f786476" \
-    "/vendor/tee/driver/00000000-0000-0000-0000-53626f786476";
-  # ICCC Driver
-  cp -p "$tee_dir/driver/00000000-0000-0000-0000-494363447256" \
-    "/vendor/tee/driver/00000000-0000-0000-0000-494363447256";
-  # KeyMint TA
-  cp -p "$tee_dir/00000000-0000-0000-0000-4b45594d5354" \
-    "/vendor/tee/00000000-0000-0000-0000-4b45594d5354";
-  # TZ_ICCC TA
-  cp -p "$tee_dir/00000000-0000-0000-0000-0053545354ab" \
-    "/vendor/tee/00000000-0000-0000-0000-0053545354ab";
-  # Gatekeeper TA
-  cp -p "$tee_dir/00000000-0000-0000-0000-474154454b45" \
-    "/vendor/tee/00000000-0000-0000-0000-474154454b45";
+copy_required() {
+  src="$1"
+  dst="$2"
 
-  umount "/tmp/vendor";
-fi
+  if [ ! -s "$src" ]; then
+    log_msg "Missing required TA/driver: $src"
+    return 1
+  fi
 
-rm -r "/tmp/vendor";
+  if ! cp -p "$src" "$dst"; then
+    log_msg "Copy failed: $src"
+    return 1
+  fi
 
-setprop "crypto.ready" "1";
+  [ -s "$dst" ]
+}
 
-exit 0;
+# Never signal readiness until every required item has been copied.
+setprop crypto.ready 0
+
+while [ ! -e "$VENDOR_BLOCK" ]; do
+  sleep 1
+done
+
+mkdir -p "$VENDOR_MOUNT" || fail "Cannot create temporary Vendor mountpoint"
+mount -o ro "$VENDOR_BLOCK" "$VENDOR_MOUNT" || fail "Cannot mount dynamic Vendor"
+
+model=$(getprop ro.boot.em.model)
+case "$model" in
+  "SM-A546E")
+    if [ -d "$VENDOR_MOUNT/tee_sea" ]; then
+      tee_dir="$VENDOR_MOUNT/tee_sea"
+    else
+      tee_dir="$VENDOR_MOUNT/tee"
+    fi
+    ;;
+  "SM-A546B")
+    if [ -d "$VENDOR_MOUNT/tee_eur" ]; then
+      tee_dir="$VENDOR_MOUNT/tee_eur"
+    else
+      tee_dir="$VENDOR_MOUNT/tee"
+    fi
+    ;;
+  *)
+    tee_dir="$VENDOR_MOUNT/tee"
+    ;;
+esac
+
+[ -d "$tee_dir" ] || fail "Vendor TEE directory not found: $tee_dir"
+
+mkdir -p "$TEE_DRIVER_OUT" || fail "Cannot create TEE output directories"
+chmod 0755 "$TEE_OUT" "$TEE_DRIVER_OUT" 2>/dev/null
+
+copy_required "$tee_dir/driver/00000000-0000-0000-0000-53626f786476" \
+  "$TEE_DRIVER_OUT/00000000-0000-0000-0000-53626f786476" ||
+  fail "Crypto Manager Driver unavailable"
+
+copy_required "$tee_dir/driver/00000000-0000-0000-0000-494363447256" \
+  "$TEE_DRIVER_OUT/00000000-0000-0000-0000-494363447256" ||
+  fail "ICCC Driver unavailable"
+
+copy_required "$tee_dir/00000000-0000-0000-0000-4b45594d5354" \
+  "$TEE_OUT/00000000-0000-0000-0000-4b45594d5354" ||
+  fail "KeyMint TA unavailable"
+
+copy_required "$tee_dir/00000000-0000-0000-0000-0053545354ab" \
+  "$TEE_OUT/00000000-0000-0000-0000-0053545354ab" ||
+  fail "TZ_ICCC TA unavailable"
+
+copy_required "$tee_dir/00000000-0000-0000-0000-474154454b45" \
+  "$TEE_OUT/00000000-0000-0000-0000-474154454b45" ||
+  fail "Gatekeeper TA unavailable"
+
+umount "$VENDOR_MOUNT" || fail "Could not unmount temporary Vendor"
+rm -rf "$VENDOR_MOUNT"
+
+setprop crypto.ready 1
+log_msg "Required TEE files copied; crypto.ready=1"
+exit 0
