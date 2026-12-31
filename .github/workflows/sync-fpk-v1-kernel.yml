@@ -1,0 +1,102 @@
+name: Integrate verified FPK v1 kernel Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_id:
+        description: "Verified Android 15 FPK Stock Actions artifact"
+        required: true
+        type: string
+        default: "18087073902"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  integrate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout selected integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Guard branch and download exact kernel artifact
+        env:
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          IMAGE_SHA256: "76b108ec2a0ee928051eaabfd41b0f8506de85ff4d09ecc022034f0eea16d64f"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "work/shrp-boots-ok-fpk-crypto-integration" || {
+            echo "::error::Run this workflow only on work/shrp-boots-ok-fpk-crypto-integration."
+            exit 2
+          }
+
+          mkdir -p "$RUNNER_TEMP/fpk-artifact"
+          curl --fail --location --retry 3 --retry-all-errors \
+            "https://api.github.com/repos/christiandroid20/kernel-FPK-Galaxy-a356e-a35x-/actions/artifacts/$ARTIFACT_ID/zip" \
+            --output "$RUNNER_TEMP/fpk-artifact.zip"
+          unzip -q "$RUNNER_TEMP/fpk-artifact.zip" -d "$RUNNER_TEMP/fpk-artifact"
+
+          cd "$RUNNER_TEMP/fpk-artifact"
+          test -s Image
+          test -s source.txt
+          test -s .config
+          grep -qx "android=15" source.txt
+          grep -qx "fpk=1" source.txt
+          grep -qx "ksu=0" source.txt
+
+          ACTUAL_SHA256="$(sha256sum Image | awk '{print $1}')"
+          echo "$ACTUAL_SHA256  Image" | tee "$RUNNER_TEMP/Image.sha256"
+          test "$ACTUAL_SHA256" = "$IMAGE_SHA256" || {
+            echo "::error::Image SHA-256 mismatch; refusing to replace SHRP prebuilt."
+            exit 1
+          }
+
+          grep -qx "CONFIG_BLK_INLINE_ENCRYPTION=y" .config
+          grep -qx "CONFIG_FS_ENCRYPTION_INLINE_CRYPT=y" .config
+          grep -qx "CONFIG_DM_DEFAULT_KEY=y" .config
+          grep -qx "CONFIG_F2FS_FS=y" .config
+          grep -qx "CONFIG_EROFS_FS=y" .config
+
+      - name: Install FPK v1 Image without changing known-good DTB/DTBO
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/fpk-artifact/Image" prebuilt/Image
+          {
+            echo "FPK A35 kernel v1"
+            echo "Device: Samsung Galaxy A35 5G SM-A356E (a35x)"
+            echo "Base: Android 15 / U4 source"
+            echo "Kernel release: 5.15.153"
+            echo "Kernel artifact ID: ${{ inputs.artifact_id }}"
+            echo "Source branch: fix/android15-sysroot-toolchain"
+            echo "Source build timestamp: Mon Dec 28 14:51:51 CST 2026"
+            echo "FPK: enabled"
+            echo "KernelSU: disabled"
+            echo "Image SHA-256: 76b108ec2a0ee928051eaabfd41b0f8506de85ff4d09ecc022034f0eea16d64f"
+            echo "DTB and DTBO intentionally unchanged: artifact DTB/overlays require format and board-revision validation before replacement."
+            echo "This is an integration candidate, not a boot/decryption certification."
+          } > prebuilt/FPK-v1-BUILD-MANIFEST.txt
+
+      - name: Verify staged image and commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(sha256sum prebuilt/Image | awk '{print $1}')" = \
+            "76b108ec2a0ee928051eaabfd41b0f8506de85ff4d09ecc022034f0eea16d64f"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prebuilt/Image prebuilt/FPK-v1-BUILD-MANIFEST.txt
+          if git diff --cached --quiet; then
+            echo "FPK v1 Image already integrated; no commit required."
+            exit 0
+          fi
+          git commit -m "recovery: integrate verified FPK v1 kernel Image"
+          git push origin "HEAD:$GITHUB_REF_NAME"
