@@ -12,6 +12,10 @@ TIMEOUT=120
 ELAPSED=0
 RESULT=1
 
+# Never let a default or stale property value open the crypto startup gate.
+setprop crypto.ready 0
+setprop crypto.error "extracting"
+
 log() {
     echo "extract_ta: $*" > /dev/kmsg 2>/dev/null
 }
@@ -72,10 +76,11 @@ else
 
     if [ "$RESULT" -eq 0 ]; then
         log "trustlets copied from $TEE_SOURCE for $MODEL"
-        setprop crypto.error ""
+        setprop crypto.error "none"
         setprop crypto.ready 1
     else
         log "failed copying one or more trustlets from $TEE_SOURCE"
+        rm -f "$TEE_TARGET/driver/00000000-0000-0000-0000-53626f786476" "$TEE_TARGET/driver/00000000-0000-0000-0000-494363447256" "$TEE_TARGET/00000000-0000-0000-0000-4b45594d5354" "$TEE_TARGET/00000000-0000-0000-0000-0053545354ab" "$TEE_TARGET/00000000-0000-0000-0000-474154454b45"
         setprop crypto.ready 0
         setprop crypto.error "trustlet_copy_failed"
     fi
