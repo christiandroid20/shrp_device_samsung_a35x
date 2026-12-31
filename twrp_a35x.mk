@@ -10,10 +10,11 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
 $(call inherit-product, vendor/twrp/config/common.mk)
 $(call inherit-product, device/samsung/a35x/device.mk)
 
+PRODUCT_PLATFORM := erd8835
+PRODUCT_RELEASE_NAME := a35x
 PRODUCT_DEVICE := a35x
 PRODUCT_NAME := twrp_a35x
 PRODUCT_BRAND := samsung
 PRODUCT_MODEL := Samsung Galaxy A35 5G
 PRODUCT_MANUFACTURER := samsung
-PRODUCT_RELEASE_NAME := a35x
 PRODUCT_GMS_CLIENTID_BASE := android-samsung
