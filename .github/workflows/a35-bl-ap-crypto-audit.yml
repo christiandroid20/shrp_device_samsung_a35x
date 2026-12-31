@@ -47,10 +47,15 @@ jobs:
           out=root/"reports"/"candidate_manifest.json"
           lines=[]
           def log(s=""): lines.append(str(s))
+          def sha256_file(p):
+            h=hashlib.sha256()
+            with open(p,"rb") as f:
+              for chunk in iter(lambda:f.read(8*1024*1024),b""): h.update(chunk)
+            return h.hexdigest()
           zpath=root/"work/Resources.zip"
           log("A35 BL/AP firmware audit")
           log("Expected build: "+os.environ["EXPECTED_BUILD"])
-          log("Resources.zip SHA256: "+hashlib.sha256(zpath.read_bytes()).hexdigest())
+          log("Resources.zip SHA256: "+sha256_file(zpath))
           candidates=[]
           with zipfile.ZipFile(zpath) as z:
             names=z.namelist()
@@ -71,7 +76,7 @@ jobs:
           manifest={"expected_build":os.environ["EXPECTED_BUILD"],"archives":[],"partitions":[],"crypto_candidates":[],"warnings":[]}
           for p in (root/"extracted").iterdir():
             if not p.is_file(): continue
-            item={"file":p.name,"size":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}
+            item={"file":p.name,"size":p.stat().st_size,"sha256":sha256_file(p)}
             manifest["archives"].append(item)
             log(f"\n== Archive {p.name} ==")
             try:
