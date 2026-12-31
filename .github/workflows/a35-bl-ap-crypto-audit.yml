@@ -1,0 +1,122 @@
+name: A35 BL-AP U4 crypto audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_build:
+        description: "Expected firmware build"
+        required: true
+        default: "A356EXXU4BYDC"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout audit branch
+        uses: actions/checkout@v4
+
+      - name: Install inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 p7zip-full device-tree-compiler erofs-utils e2fsprogs android-sdk-libsparse-utils
+
+      - name: Download and verify Resources.zip
+        env:
+          ASSET_URL: https://github.com/christiandroid20/kernel-FPK-Galaxy-a356e-a35x-/releases/download/samsung-sources/Resources.zip
+          EXPECTED_SHA256: 129b828b951977d20fe5c761bab8a717c632735aa38301c27e22759e28d367db
+        run: |
+          set -euo pipefail
+          mkdir -p work reports extracted
+          curl --fail --location --retry 5 --retry-all-errors "$ASSET_URL" -o work/Resources.zip
+          echo "$EXPECTED_SHA256  work/Resources.zip" | sha256sum --check
+          stat -c 'archive_bytes=%s' work/Resources.zip | tee reports/download.txt
+
+      - name: Inventory BL/AP archives and inspect firmware payload
+        env:
+          EXPECTED_BUILD: ${{ inputs.expected_build }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, json, zipfile, tarfile, hashlib, pathlib, subprocess
+          root=pathlib.Path(".")
+          report=root/"reports"/"bl_ap_inventory.txt"
+          out=root/"reports"/"candidate_manifest.json"
+          lines=[]
+          def log(s=""): lines.append(str(s))
+          zpath=root/"work/Resources.zip"
+          log("A35 BL/AP firmware audit")
+          log("Expected build: "+os.environ["EXPECTED_BUILD"])
+          log("Resources.zip SHA256: "+hashlib.sha256(zpath.read_bytes()).hexdigest())
+          candidates=[]
+          with zipfile.ZipFile(zpath) as z:
+            names=z.namelist()
+            log("\n== Resources.zip entries ==")
+            for n in names:
+              if re.search(r'(^|/)(BL|AP)[_A-Z0-9.-]*\.(zip|tar|md5)$',n,re.I) or n.lower().endswith((".tar.md5",".tar")):
+                info=z.getinfo(n); log(f"{n} | {info.file_size} bytes")
+                candidates.append(n)
+            # Extract only BL/AP archives, never the whole resource bundle.
+            for n in candidates:
+              dest=root/"extracted"/pathlib.Path(n).name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              with z.open(n) as src, open(dest,"wb") as dst:
+                while True:
+                  b=src.read(8*1024*1024)
+                  if not b: break
+                  dst.write(b)
+          manifest={"expected_build":os.environ["EXPECTED_BUILD"],"archives":[],"partitions":[],"crypto_candidates":[],"warnings":[]}
+          for p in (root/"extracted").iterdir():
+            if not p.is_file(): continue
+            item={"file":p.name,"size":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}
+            manifest["archives"].append(item)
+            log(f"\n== Archive {p.name} ==")
+            try:
+              with tarfile.open(p,"r:*") as t:
+                members=t.getmembers()
+                for m in members:
+                  if m.isfile():
+                    log(f"{m.name} | {m.size}")
+                    base=pathlib.PurePosixPath(m.name).name.lower()
+                    if re.search(r'(boot|vendor_boot|init_boot|dtbo|vbmeta|vendor|odm|system|product).*\.(img|bin)$',base):
+                      manifest["partitions"].append({"archive":p.name,"member":m.name,"size":m.size})
+                    if re.search(r'(keymint|keymaster|gatekeeper|teegris|skpm|fkeymaster|drk|vaultkeeper|tzsw|trustzone|iccc)',base):
+                      manifest["crypto_candidates"].append({"archive":p.name,"member":m.name,"size":m.size})
+            except Exception as e:
+              log("Not a directly readable tar (possibly nested or MD5 trailer): "+str(e))
+              manifest["warnings"].append(p.name+": "+str(e))
+          if not manifest["archives"]:
+            log("ERROR: no BL/AP tar archives found at Resources.zip top level.")
+            manifest["warnings"].append("No BL/AP tar archives found at top level; inspect nested archive layout.")
+          if not manifest["partitions"]:
+            manifest["warnings"].append("No partition image members identified. No files were injected.")
+          if not manifest["crypto_candidates"]:
+            manifest["warnings"].append("No crypto/TEE filename matches. This does not prove absence inside partition images.")
+          report.write_text("\n".join(lines)+"\n")
+          out.write_text(json.dumps(manifest,indent=2)+"\n")
+          print("\n".join(lines[-80:]))
+          PY
+
+      - name: Validate existing recovery integration points
+        run: |
+          set -euo pipefail
+          {
+            echo "== Existing crypto integration files =="
+            find . -type f \( -iname '*fstab*' -o -iname '*init*.rc' -o -iname '*crypto*' -o -iname '*ta*' -o -iname '*keymint*' -o -iname '*gatekeeper*' \) -not -path './.git/*' | sort
+            echo
+            echo "== Device tree crypto and encryption references =="
+            grep -RInE 'fileencryption|metadata_encryption|wrappedkey|inlinecrypt|keydirectory|keymaster|keymint|gatekeeper|teegris|skpm|fkeymaster' --exclude-dir=.git . || true
+          } > reports/recovery_integration_points.txt
+
+      - name: Publish audit report only (no blind binary injection)
+        uses: actions/upload-artifact@v4
+        with:
+          name: a35-u4-bl-ap-crypto-audit
+          path: |
+            reports/
+            extracted/
+          if-no-files-found: error
+          retention-days: 14
