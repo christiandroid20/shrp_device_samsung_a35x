@@ -99,12 +99,12 @@ jobs:
           done
           mkdir -p "$KREL/dtbo"
           for asset in a35x_mea_jv_w00_r00.dtbo a35x_mea_jv_w00_r03.dtbo a35x_mea_jv_w00_r05.dtbo; do
-            curl --fail --location --retry 3 "$BASE/dtbo/$asset" -o "$KREL/dtbo/$asset"
+            curl --fail --location --retry 3 "$BASE/dtbo-$asset" -o "$KREL/dtbo-$asset"
           done
           cd "$KREL"
           sha256sum -c SHA256SUMS
           cp Image s5e8835.dtb .config Module.symvers System.map BUILD-MANIFEST.txt "$RUNNER_TEMP/crypto-stage/kernel/"
-          cp dtbo/*.dtbo "$RUNNER_TEMP/crypto-stage/kernel/dtbo/"
+          cp dtbo-*.dtbo "$RUNNER_TEMP/crypto-stage/kernel/dtbo/"
           echo "Verified A15 kernel release $TAG" >> "$RUNNER_TEMP/crypto-stage/CRYPTO_IMPORT_MANIFEST.txt"
 
       - name: Generate intake hashes
