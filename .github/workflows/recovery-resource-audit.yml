@@ -2,12 +2,6 @@ name: SHRP A35x Resource Inventory
 
 on:
   workflow_dispatch:
-    inputs:
-      include_recovery_tree:
-        description: Include tracked recovery/ and resource(s)/ files
-        required: true
-        type: boolean
-        default: true
   push:
     branches:
       - work/shrp-resource-audit-workflow
